@@ -67,9 +67,22 @@ def answer(llm: Any, instructions: str, item: dict) -> float | None:
     This simple version makes one call. You may change it, e.g. ask for a
     formula and compute it with calc(formula), the provided calculator.
     """
-    reply = ask(llm, instructions + "\n" + ANSWER_FORMAT,
-                item["report"] + "\n\nQUESTION: " + item["question"])
-    return to_float(parse_json(reply).get("answer"))
+    # Tutorial 11, sections 0.4 and 1.3: one fixed-format reply per question.
+    output = """
+Match the exact row and year headers, even if years run backwards. Check units
+and negatives in parentheses. Use the desk rules for the wording of the question.
+Reply with JSON only: {"formula": "numeric expression", "answer": <number>}.
+Substitute the raw values. Use only numbers, + - * / ** ( ) and abs().
+Use table units and write percentages as numbers (12.5 means 12.5%).
+Do not round the expression or intermediate values. Give at least 6 significant
+digits if needed for the answer."""
+    messages = [("system", instructions + "\n" + output),
+                ("user", item["report"] + "\n\nQUESTION: " + item["question"])]
+    reply = llm.invoke(messages, extra_body={"thinking": {"type": "disabled"}},
+                       max_tokens=192)
+    data = parse_json(reply.content)
+    value = calc(data.get("formula", ""))
+    return value if value is not None else to_float(data.get("answer"))
 
 
 def improve(llm: Any, llm_creative: Any, learn: list[dict], check: list[dict],
@@ -97,8 +110,136 @@ def improve(llm: Any, llm_creative: Any, learn: list[dict], check: list[dict],
         {"round": 1, "check_score": 71.0, "kept": True, "instructions": "..."}
     """
     ### YOUR CODE HERE
-    history: list[dict] = []
-    return INITIAL_INSTRUCTIONS, history
+    # Tutorial 11, Part 3.1: show the improver what worked and what went wrong.
+    improver_V1 = """Improve the instructions of an equity research analyst.
+You receive the current instructions and past questions with the analyst's
+answer and the desk's correct number. Infer the desk's habits from the numbers.
+Group by question wording. Reconstruct the calculation from the table and check
+it against several examples. Distinguish an incorrect rule from a misread cell.
+Use the formula checks in each group. Prefer a formula that reproduces the
+desk's numbers on several tables. Keep what already works. Commit to ONE
+explicit formula and unit for each distinct wording. At prediction time the
+analyst cannot see any reference answer. Never ask it to infer units from one.
+Define the variables in each rule. Do not generalize from a single outlier,
+memorize examples, round results or specify an output format.
+Return only the full revised instructions, in at most 250 words."""
+
+    def check_formulas(examples, cases):
+        """Ask for competing hypotheses, then test each on the same learn cases."""
+        prompt = """Infer the desk's rule for ONE question wording. Extract the
+relevant cells for each case in order. Compare several plausible conventions.
+Consider sign, scale, base, totals versus per-period measures, simple versus
+compound rates, and the difference between a share and a change in a share.
+Find a formula that reproduces ALL correct answers. Return only this JSON:
+{"variables":"define each symbol", "cases":[{"a":1,"b":2}],
+ "formulas":["a+b","a*b"]}
+Use your own variables and formulas. One numeric dictionary per example.
+Use lowercase single letters for table values or the elapsed years. Never use
+the answer as an input. Write Python arithmetic with ** and abs(), no rounding.
+Include the most likely formula and plausible alternatives."""
+        reply = llm_creative.invoke([("system", prompt), ("user", examples)],
+                                    max_tokens=4096)
+        data = parse_json(reply.content)
+        values = data.get("cases")
+        if not isinstance(values, list) or len(values) != len(cases):
+            return ""
+        lines = []
+        for formula in data.get("formulas", [])[:10]:
+            if not isinstance(formula, str) or len(formula) > 160:
+                continue
+            hits = 0
+            for row, cells in zip(cases, values):
+                if not isinstance(cells, dict):
+                    continue
+                expr = re.sub(r"\b[a-z]\b", lambda m: f"({to_float(cells.get(m[0]))})",
+                              formula)
+                hits += is_correct(calc(expr), row["correct_answer"])
+            if hits:
+                lines.append(f"{formula} matched {hits}/{len(cases)} examples")
+        return f"Formula checks ({data.get('variables')}):\n" + "\n".join(lines)
+
+    def feedback(rows, k):
+        """Sample across question types. Rotate examples after a rejection."""
+        groups = {}
+        for row in rows:
+            question = row["question"].lower()
+            kind = next((s for s in ("change", "growth", "ratio", "average",
+                                     "by how much", "how did")
+                         if question.removeprefix("what was the ").startswith(s)),
+                        "other")
+            groups.setdefault(kind, {0: [], 1: []})[row["correct"]].append(row)
+
+        rng = random.Random(k)
+        lines = []
+        for kind, group in sorted(groups.items()):
+            wrong, right = group[0], group[1]
+            cases = rng.sample(wrong, min(3, len(wrong))) + rng.sample(right, min(1, len(right)))
+            examples = "\n".join(
+                f"[{'RIGHT' if r['correct'] else 'WRONG'}] {mistake_text(r)}" for r in cases)
+            lines.append(f"{kind}: {len(wrong)} wrong, {len(right)} right\n{examples}")
+            if wrong and len(cases) >= 2:
+                try:
+                    lines.append(check_formulas(examples, cases))
+                except Exception as exc:
+                    print(f"Skipping formula checks for {kind} ({type(exc).__name__})")
+        return "\n\n".join(lines)
+
+    def propose(instructions, rows, k):
+        message = (f"INSTRUCTIONS:\n{instructions}\n\n"
+                   f"LAST QUARTER:\n{feedback(rows, k)}")
+        reply = llm_creative.invoke(
+            [("system", improver_V1), ("user", message)],
+            extra_body={"thinking": {"type": "disabled"}}, max_tokens=1024)
+        return reply.content.strip()
+
+    # Tutorial 11, Part 3.2: rewrite, test, keep only if better.
+    # HW5 uses an independent check set to select versions (see Part 5.1).
+    start = time.monotonic()
+    best = INITIAL_INSTRUCTIONS
+    best_check, _ = score(llm, best, check)
+    history = [{"round": 0, "check_score": best_check, "kept": True,
+                "instructions": best}]
+    print(f"Round 0 (start): check {best_check:.1f}%")
+    rows = None
+    rejected = 0
+    for k in range(1, min(max_rounds, MAX_ROUNDS) + 1):
+        # At most seven groups including the fallback for unknown wording.
+        needed = (len(learn) if rows is None else 0) + 7 + 1 + len(check)
+        if best_check == 100 or rejected >= 2 or llm.calls() + needed > MAX_CALLS:
+            break
+        if time.monotonic() - start >= 20 * 60:  # leave time for the final test
+            break
+
+        # Step 1: only the current best version supplies feedback.
+        if rows is None:
+            learn_score, rows = score(llm, best, learn)
+        if not any(not row["correct"] for row in rows):
+            break
+        try:
+            candidate = propose(best, rows, k)
+        except Exception as exc:
+            print(f"Round {k}: optimizer failed ({type(exc).__name__})")
+            candidate = ""
+
+        # Step 2: score the candidate without showing check cases to the improver.
+        new_check = None
+        if candidate and candidate != best:
+            new_check, _ = score(llm, candidate, check)
+
+        # Step 3: a tie, a failed rewrite or a lower score keeps the incumbent.
+        kept = new_check is not None and new_check > best_check
+        history.append({"round": k, "source_learn_score": learn_score,
+                        "check_score": new_check, "kept": kept,
+                        "instructions": candidate})
+        print(f"Round {k}: learn {learn_score:.1f}%, check {best_check} -> "
+              f"{new_check}, {'KEPT' if kept else 'thrown away'}")
+        if kept:
+            best, best_check = candidate, new_check
+            rows = None
+            rejected = 0
+        else:
+            rejected += 1
+    return best, history
 
 
 # Everything below is provided. No edits are needed.

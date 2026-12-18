@@ -108,4 +108,116 @@ questions and the desks' answers were written for this course.
 
 ## Homework 5 solution
 
-(Write your report here: see the handout.)
+### Task 2 · How the analyst learns
+
+```mermaid
+flowchart TD
+    A["Score the starting instructions on check"] --> B["Answer learn with the best instructions"]
+    B --> C["Sample up to 3 mistakes and 1 correct answer per question type"]
+    C --> J["Check candidate formulas against the sampled learn answers"]
+    J --> D["Ask the improver for a complete rewrite"]
+    D --> E{"Higher accuracy on check?"}
+    E -->|Yes| F["Keep the rewrite"]
+    E -->|No| G["Keep the previous instructions and reuse their learn results"]
+    F --> H{"Stop?"}
+    G --> H
+    H -->|Continue with new rules| B
+    H -->|Resample existing results| C
+    H -->|Finish| I["Run the best instructions once on test"]
+```
+
+I adapted the `feedback()`, `propose()` and `improve()` functions from Tutorial 11,
+Part 3. For each question type, the improver sees up to three mistakes and one
+correct answer from **learn**. Each example includes the report and both answers.
+For each group with errors and at least two examples, the improver proposes
+formulas and supplies the input values from each table. I substitute those
+values, evaluate each expression with `calc()`, and count matches with the
+provided `is_correct()`. The improver sees this evidence alongside the original
+examples. I ask it to preserve rules that work and return one unambiguous rule
+per wording in a rewrite of at most 250 words. Following
+the split in Part 5.1, I keep a rewrite only when it beats the best **check**
+score. A rejected rewrite triggers a new sample from the same learn results.
+The loop stops after five rounds, two consecutive rejections, a perfect check
+score or no remaining learn errors. It also checks the call budget and elapsed
+time before each round. The analyst returns a numeric expression and a backup
+answer in one JSON reply. The provided `calc()` evaluates the expression at full
+precision. If it cannot parse or evaluate the expression, I use the backup number.
+
+#### Public results
+
+![Check accuracy rose from 39% to 67%, 76% and 99% across three rewrites.](figures/accuracy.png)
+
+The analyst answered [**99 of 100 public test questions correctly**](results.csv). All three
+rewrites improved the [check score](history.csv). After round 3, the retained
+instructions solved all 80 learn questions, so there were no mistakes left
+for another rewrite. The loop used 729 model calls. The final test took 100
+more, bringing total runtime to about 1.3 minutes.
+
+| Question type | First run | With formula checks |
+| --- | ---: | ---: |
+| Change | 0/25 | 25/25 |
+| Growth | 0/20 | 20/20 |
+| Share | 19/20 | 19/20 |
+| By how much | 15/15 | 15/15 |
+| Average | 10/10 | 10/10 |
+| Ratio | 10/10 | 10/10 |
+| **Total** | **54/100** | **99/100** |
+
+The second run fixed all 46 earlier errors and introduced one new error.
+Both runs used the same public questions. Their starting check scores differed
+(43% and 39%), so this comparison cannot isolate the effect of formula checks
+or predict the score on a different desk.
+
+#### What the analyst learned
+
+Round 1 introduced compound annual growth, but its explanation swapped the
+start and end variables. Round 2 clarified the order and made “by how much”
+an absolute amount. The largest remaining gain came in round 3, when “change”
+went from a signed amount to a percentage. For example, the [final instructions](best_instructions.txt)
+give `100 * (later - earlier) / abs(earlier)` for change and
+`100 * ((later / earlier) ** (1 / years) - 1)` for growth. The analyst can
+now choose a formula from the wording without seeing the reference answer.
+
+The other rules use arithmetic means, decimal ratios and differences in
+percentage points. Two details could still cause problems on new reports.
+The average rule refers to “Balance” even when the question names a different
+line item, and the change rule leaves a zero starting value undefined.
+
+#### One remaining error
+
+T082 asks how Asia Pacific revenue changed **as a share of Total Americas**
+from 2017 to 2018. The table lists the newest year first. Using the requested
+columns and denominator gives
+`100 * (370.1 / 871.1 - 358.7 / 871.9) = 1.346472` percentage points.
+The analyst returned **1.235162**. I reproduced that value with
+`100 * (485.6 / 2569.8 - 358.7 / 2031.0)`, which uses 2019 as the end year
+and total net revenue as both denominators. The saved output contains only the
+number, so this is a likely explanation. I would check the year and row label
+for each operand before evaluating the formula.
+
+### Task 3 · How I would work with an AI analyst
+
+**Define the question before asking for a number.** If I ask how much a
+company grew over two years, I should first decide what the reader needs to
+know. A shareholder comparing investments might care about the annual rate.
+A manager reviewing a two-year plan might care about the total increase.
+Both answers could be calculated correctly. I would write down my interpretation
+before reading the model's answer so I can notice when it makes a different choice.
+
+**Check one example by hand.** I would pick a table whose years run in reverse
+order, mark the two cells I need and estimate the sign and scale of the result.
+Then I would compare my calculation with the model's expression. A calculator
+can evaluate an expression perfectly even when the analyst has swapped the
+years. This small check keeps my own ability to read financial statements in use.
+
+**Keep evidence that could change my mind.** I would save rejected instructions
+alongside accepted ones. When a revision improves the overall score, I would
+look for a question it used to answer correctly and now gets wrong. That case
+may reveal the cost of the change more clearly than the average score does.
+
+**Take responsibility for the final interpretation.** A model can learn a
+desk's convention even when that convention would confuse a client. Before
+sharing a result, I would name the measure, units and time period and check
+that the wording fits the reader's decision. If two interpretations still
+fit the evidence, I would show both and ask the analyst responsible for the
+report to settle the ambiguity.
