@@ -119,14 +119,15 @@ The analyst extracts relevant financial data and generates a mathematical formul
 
 #### Chart
 
-Stage       Dataset    Correct     Questions       Accuracy
-Baseline    Check        39           100            39%
-Round 1     Check        67           100            67%
-Round 2     Check        76           100            76%
-Round 3     Check        99           100            99%
-Final       Test         99           100            99%
+![Check accuracy by round, from 39% at baseline to 67%, 76% and 99%](figures/check-accuracy.png)
 
-
+| Stage | Dataset | Correct | Questions | Accuracy |
+| --- | --- | ---: | ---: | ---: |
+| Baseline | Check | 39 | 100 | 39% |
+| Round 1 | Check | 67 | 100 | 67% |
+| Round 2 | Check | 76 | 100 | 76% |
+| Round 3 | Check | 99 | 100 | 99% |
+| Final | Test | 99 | 100 | 99% |
 
 #### loop find and any rule wrong
 
