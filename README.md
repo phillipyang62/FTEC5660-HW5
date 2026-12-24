@@ -109,115 +109,46 @@ questions and the desks' answers were written for this course.
 ## Homework 5 solution
 
 ### Task 2 · How the analyst learns
+![Workflow diagram](figures/workflow-en.png)
+please find workflow diagram in figures/workflow-en.png)
+I select up to three incorrect answers and one correct answer from each question type to help the optimizer identify common mistakes.
+I use llm_creative to analyze mistakes, propose possible formulas, and rewrite the instructions based on verified formulas.
+I keep the new prompt only if its accuracy on the check set is higher than the previous best score.
+I stop after five rounds, two consecutive rejections, perfect check accuracy, no remaining learning errors, or insufficient time or API calls.
+The analyst extracts relevant financial data and generates a mathematical formula. Python’s calc() evaluates the formula and returns the numerical result.
 
-```mermaid
-flowchart TD
-    A["Score the starting instructions on check"] --> B["Answer learn with the best instructions"]
-    B --> C["Sample up to 3 mistakes and 1 correct answer per question type"]
-    C --> J["Check candidate formulas against the sampled learn answers"]
-    J --> D["Ask the improver for a complete rewrite"]
-    D --> E{"Higher accuracy on check?"}
-    E -->|Yes| F["Keep the rewrite"]
-    E -->|No| G["Keep the previous instructions and reuse their learn results"]
-    F --> H{"Stop?"}
-    G --> H
-    H -->|Continue with new rules| B
-    H -->|Resample existing results| C
-    H -->|Finish| I["Run the best instructions once on test"]
-```
+#### Chart
 
-I adapted the `feedback()`, `propose()` and `improve()` functions from Tutorial 11,
-Part 3. For each question type, the improver sees up to three mistakes and one
-correct answer from **learn**. Each example includes the report and both answers.
-For each group with errors and at least two examples, the improver proposes
-formulas and supplies the input values from each table. I substitute those
-values, evaluate each expression with `calc()`, and count matches with the
-provided `is_correct()`. The improver sees this evidence alongside the original
-examples. I ask it to preserve rules that work and return one unambiguous rule
-per wording in a rewrite of at most 250 words. Following
-the split in Part 5.1, I keep a rewrite only when it beats the best **check**
-score. A rejected rewrite triggers a new sample from the same learn results.
-The loop stops after five rounds, two consecutive rejections, a perfect check
-score or no remaining learn errors. It also checks the call budget and elapsed
-time before each round. The analyst returns a numeric expression and a backup
-answer in one JSON reply. The provided `calc()` evaluates the expression at full
-precision. If it cannot parse or evaluate the expression, I use the backup number.
+Stage       Dataset    Correct     Questions       Accuracy
+Baseline    Check        39           100            39%
+Round 1     Check        67           100            67%
+Round 2     Check        76           100            76%
+Round 3     Check        99           100            99%
+Final       Test         99           100            99%
 
-#### Public results
 
-![Check accuracy rose from 39% to 67%, 76% and 99% across three rewrites.](figures/accuracy.png)
 
-The analyst answered [**99 of 100 public test questions correctly**](results.csv). All three
-rewrites improved the [check score](history.csv). After round 3, the retained
-instructions solved all 80 learn questions, so there were no mistakes left
-for another rewrite. The loop used 729 model calls. The final test took 100
-more, bringing total runtime to about 1.3 minutes.
+#### loop find and any rule wrong
 
-| Question type | First run | With formula checks |
-| --- | ---: | ---: |
-| Change | 0/25 | 25/25 |
-| Growth | 0/20 | 20/20 |
-| Share | 19/20 | 19/20 |
-| By how much | 15/15 | 15/15 |
-| Average | 10/10 | 10/10 |
-| Ratio | 10/10 | 10/10 |
-| **Total** | **54/100** | **99/100** |
+The model learned all six calculation rules, but some instructions still have limitations. For example, the Change formula does not account for cases where the initial value is zero. Moreover, even with the correct formula, the model may still select the wrong rows or columns in complex financial tables.
 
-The second run fixed all 46 earlier errors and introduced one new error.
-Both runs used the same public questions. Their starting check scores differed
-(43% and 39%), so this comparison cannot isolate the effect of formula checks
-or predict the score on a different desk.
+#### One mistake still make
 
-#### What the analyst learned
-
-Round 1 introduced compound annual growth, but its explanation swapped the
-start and end variables. Round 2 clarified the order and made “by how much”
-an absolute amount. The largest remaining gain came in round 3, when “change”
-went from a signed amount to a percentage. For example, the [final instructions](best_instructions.txt)
-give `100 * (later - earlier) / abs(earlier)` for change and
-`100 * ((later / earlier) ** (1 / years) - 1)` for growth. The analyst can
-now choose a formula from the wording without seeing the reference answer.
-
-The other rules use arithmetic means, decimal ratios and differences in
-percentage points. Two details could still cause problems on new reports.
-The average rule refers to “Balance” even when the question names a different
-line item, and the change rule leaves a zero starting value undefined.
-
-#### One remaining error
-
-T082 asks how Asia Pacific revenue changed **as a share of Total Americas**
-from 2017 to 2018. The table lists the newest year first. Using the requested
-columns and denominator gives
-`100 * (370.1 / 871.1 - 358.7 / 871.9) = 1.346472` percentage points.
-The analyst returned **1.235162**. I reproduced that value with
-`100 * (485.6 / 2569.8 - 358.7 / 2031.0)`, which uses 2019 as the end year
-and total net revenue as both denominators. The saved output contains only the
-number, so this is a likely explanation. I would check the year and row label
-for each operand before evaluating the formula.
-
+Question T082 asks how Asia Pacific revenue changed as a share of total Americas from 2017 to 2018. The table lists the newest year first. Using the requested columns and denominator gives `100 * (370.1 / 871.1 - 358.7 / 871.9) = 1.346472` percentage points. The analyst returned 1.235162. I think this may caused by the table location error, due to convert table to string and this may lead to wrong year and corresponding number.
 ### Task 3 · How I would work with an AI analyst
 
-**Define the question before asking for a number.** If I ask how much a
-company grew over two years, I should first decide what the reader needs to
-know. A shareholder comparing investments might care about the annual rate.
-A manager reviewing a two-year plan might care about the total increase.
-Both answers could be calculated correctly. I would write down my interpretation
-before reading the model's answer so I can notice when it makes a different choice.
+1. What is the ideal human–AI collaboration relationship?
 
-**Check one example by hand.** I would pick a table whose years run in reverse
-order, mark the two cells I need and estimate the sign and scale of the result.
-Then I would compare my calculation with the model's expression. A calculator
-can evaluate an expression perfectly even when the analyst has swapped the
-years. This small check keeps my own ability to read financial statements in use.
+In my view, the ideal human–AI collaboration is one in which the human first has reasonably clear goals and a general direction, and ideally also some concrete technical details. These details need not be complete, but one should at least know what tools the work requires and what difficulties may arise. On that basis, one can use AI to refine one’s ideas and identify mistakes, and finally hand the highly technical parts over to AI, such as writing code. In other words, in human–AI collaboration, the human should set the direction and hold the steering wheel.
 
-**Keep evidence that could change my mind.** I would save rejected instructions
-alongside accepted ones. When a revision improves the overall score, I would
-look for a question it used to answer correctly and now gets wrong. That case
-may reveal the cost of the change more clearly than the average score does.
+2. How can we avoid over-reliance on AI?
 
-**Take responsibility for the final interpretation.** A model can learn a
-desk's convention even when that convention would confuse a client. Before
-sharing a result, I would name the measure, units and time period and check
-that the wording fits the reader's decision. If two interpretations still
-fit the evidence, I would show both and ask the analyst responsible for the
-report to settle the ambiguity.
+I think there is one bottom line that must be upheld: some very simple things still need to be done by oneself. As people use AI more and more, they may become reluctant even to open software with complex file organization, and I think that is inappropriate. One should still ensure that one occasionally works at the code level—for example, by writing some code or reading code from time to time—so that one’s technical skills do not atrophy.
+
+3. How can AI be used to enhance human creativity and independent thinking?
+
+First, one can use AI to learn about non-technical subjects. There is an old Chinese saying: “A gentleman is not a mere vessel.” Heavy, meaningless, or repetitive labor should be avoided as much as possible for humans. For example, there is no need for people to personally handle basic code or algorithms; instead, they should focus more on cultivating aesthetic taste, artistic sensibility, and personal refinement. One practice of my own is to use AI to learn about philosophical ideas and debate with it. For example, I use AI to quickly survey and absorb some of Kant’s ideas, and I also ask it to introduce currently popular schools of thought, such as Lacanian psychoanalysis. These things can help people better recognize their own limitations, become aware of the differences between themselves and AI, and thus better position themselves in the current wave of AI.
+
+4. How does building AI Agents promote personal growth?
+
+I think building AI Agents can cultivate the habit of continuous learning and improvement. You can build different AI Agents to optimize your life or improve efficiency, and from these small optimizations and efficiency gains you can obtain timely and very tangible positive feedback. Through such a cycle or process, people are more likely to maintain a proactive mindset of identifying and solving problems. I think this is quite valuable.
